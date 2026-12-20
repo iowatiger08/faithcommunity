@@ -4,7 +4,7 @@
 // claims, so a misconfigured route can't open a write path.
 import { randomUUID } from "node:crypto";
 import * as store from "./shared/store.mjs";
-import { screen, notifyReview, deleteAccount, postExists } from "./shared/services.mjs";
+import { screen, notifyReview, deleteAccount, postExists, verifyHuman } from "./shared/services.mjs";
 import {
   normalizeBody,
   normalizeDisplayName,
@@ -78,6 +78,12 @@ async function requireActive(user) {
   return profile;
 }
 
+/** The Cloudflare check. An unreachable verifier lets the action through; screening still applies. */
+async function requireHuman(event, input) {
+  const ip = event.requestContext?.http?.sourceIp;
+  if ((await verifyHuman(input.turnstileToken, ip)) === "fail") throw new HttpError(400, "verification_failed");
+}
+
 async function requireComment(id) {
   const comment = await store.getComment(id);
   if (!comment || comment.status === "removed") throw new HttpError(404, "comment_not_found");
@@ -112,6 +118,7 @@ async function createComment(event) {
 
   const profile = await requireActive(user);
   if (!profile?.displayName) throw new HttpError(409, "display_name_required");
+  await requireHuman(event, input);
 
   const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
   const recent = await store.listAuthorComments(user.sub, since);
@@ -182,7 +189,9 @@ async function react(event, add) {
   if (!isReactionKind(kind)) throw new HttpError(400, "invalid_reaction");
   await requireActive(user);
   if (add) {
-    await requirePublished(parseBody(event).section, slug);
+    const input = parseBody(event);
+    await requirePublished(input.section, slug);
+    await requireHuman(event, input);
     await store.putReaction(slug, user.sub, kind);
   } else {
     await store.deleteReaction(slug, user.sub, kind);
@@ -195,6 +204,7 @@ async function report(event) {
   const comment = await requireComment(event.pathParameters?.id);
   if (comment.authorSub === user.sub) throw new HttpError(400, "own_comment");
   await requireActive(user);
+  await requireHuman(event, parseBody(event));
   if (await store.putReport(comment.commentId, user.sub)) {
     const updated = await store.addReport(comment.commentId);
     await store.audit({ action: "comment:report", actorSub: user.sub, target: comment.commentId });

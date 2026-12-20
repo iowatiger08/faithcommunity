@@ -103,6 +103,10 @@ export default function Privacy() {
                   the names of the people who reacted are not shown. Accounts are
                   for people 13 and older.
                 </p>
+                <p className="mt-4">
+                  Posting a comment, adding a reaction, and reporting a comment
+                  run the same Cloudflare Turnstile check as the contact form.
+                </p>
               </div>
             )}
 

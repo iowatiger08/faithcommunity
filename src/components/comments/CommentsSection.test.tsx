@@ -28,6 +28,11 @@ const api = vi.hoisted(() => ({
   report: vi.fn(),
   react: vi.fn(),
 }));
+const turnstile = vi.hoisted(() => ({ getToken: vi.fn() }));
+vi.mock("~/lib/turnstile", () => ({
+  useTurnstile: () => ({ ref: { current: null }, getToken: turnstile.getToken }),
+}));
+
 vi.mock("~/lib/commentsApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/lib/commentsApi")>()),
   api,
@@ -66,6 +71,7 @@ const signedIn = () => {
 beforeEach(() => {
   auth.state = { loading: false, token: null };
   for (const fn of [...Object.values(api), auth.signIn, auth.createAccount, auth.signOut]) fn.mockReset();
+  turnstile.getToken.mockReset().mockResolvedValue("human");
   api.thread.mockResolvedValue(thread([comment()]));
   api.me.mockResolvedValue({ displayName: "Sam", suspended: false, comments: [] });
 });
@@ -155,9 +161,18 @@ describe("signed in", () => {
     renderSection();
     fireEvent.change(await screen.findByLabelText("Comment as Sam"), { target: { value: "Amen." } });
     fireEvent.click(screen.getByRole("button", { name: "Post comment" }));
-    expect(api.post).toHaveBeenCalledWith("tok", "a-post", "sermons", "Amen.");
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("tok", "a-post", "sermons", "Amen.", "human"));
     await waitFor(() => expect(api.thread).toHaveBeenCalledTimes(2));
     expect(screen.getByLabelText("Comment as Sam")).toHaveValue("");
+  });
+
+  it("explains when the bot check can't finish", async () => {
+    turnstile.getToken.mockRejectedValue(new Error("blocked"));
+    renderSection();
+    fireEvent.change(await screen.findByLabelText("Comment as Sam"), { target: { value: "Amen." } });
+    fireEvent.click(screen.getByRole("button", { name: "Post comment" }));
+    expect(await screen.findByText(/verification check/)).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   it("explains a rate limit", async () => {
@@ -190,7 +205,7 @@ describe("signed in", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
     fireEvent.change(screen.getByLabelText("Reply to Ruth"), { target: { value: "Me too" } });
     fireEvent.click(screen.getAllByRole("button", { name: "Reply" }).at(-1)!);
-    expect(api.post).toHaveBeenCalledWith("tok", "a-post", "sermons", "Me too", "c1");
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("tok", "a-post", "sermons", "Me too", "human", "c1"));
     await waitFor(() => expect(screen.queryByLabelText("Reply to Ruth")).not.toBeInTheDocument());
   });
 
@@ -232,7 +247,7 @@ describe("signed in", () => {
     api.report.mockResolvedValue({ ok: true });
     renderSection();
     fireEvent.click(await screen.findByRole("button", { name: "Report" }));
-    expect(api.report).toHaveBeenCalledWith("tok", "c1");
+    await waitFor(() => expect(api.report).toHaveBeenCalledWith("tok", "c1", "human"));
     expect(await screen.findByText("Reported. Thank you.")).toBeInTheDocument();
   });
 
@@ -250,12 +265,21 @@ describe("signed in", () => {
     const pray = await screen.findByRole("button", { name: /Praying/ });
     expect(pray).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(pray);
-    expect(api.react).toHaveBeenCalledWith("tok", "a-post", "sermons", "pray", false);
+    // Removing a reaction needs no bot check.
+    await waitFor(() => expect(api.react).toHaveBeenCalledWith("tok", "a-post", "sermons", "pray", false, undefined));
+    expect(turnstile.getToken).not.toHaveBeenCalled();
     const love = await screen.findByRole("button", { name: /Love 1/ });
     expect(love).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(love).toBeEnabled());
     fireEvent.click(love);
-    expect(api.react).toHaveBeenLastCalledWith("tok", "a-post", "sermons", "heart", false);
+    await waitFor(() => expect(api.react).toHaveBeenLastCalledWith("tok", "a-post", "sermons", "heart", false, undefined));
+  });
+
+  it("adds a reaction with a bot-check token", async () => {
+    api.react.mockResolvedValue({ reactions: { counts: { pray: 3, heart: 0, amen: 1, thanks: 0 }, mine: ["pray"] } });
+    renderSection();
+    fireEvent.click(await screen.findByRole("button", { name: /Praying/ }));
+    await waitFor(() => expect(api.react).toHaveBeenCalledWith("tok", "a-post", "sermons", "pray", true, "human"));
   });
 
   it("shows an error when a reaction fails", async () => {

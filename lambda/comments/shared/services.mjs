@@ -1,15 +1,19 @@
 // Calls to services outside the database: content screening, the owner's
-// review notice, account removal and the published-page check.
+// review notice, account removal, the published-page check and the bot check.
 import { ComprehendClient, DetectToxicContentCommand } from "@aws-sdk/client-comprehend";
 import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
 import {
   CognitoIdentityProviderClient,
   AdminDeleteUserCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
+import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 
 const comprehend = new ComprehendClient({});
 const ses = new SESClient({});
 const cognito = new CognitoIdentityProviderClient({});
+const secrets = new SecretsManagerClient({});
+
+const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 const SCREENED_LABELS = new Set(["PROFANITY", "HATE_SPEECH", "SEXUAL", "VIOLENCE_OR_THREAT", "GRAPHIC", "INSULT", "HARASSMENT_OR_ABUSE"]);
 
@@ -91,5 +95,39 @@ export async function postExists(section, slug) {
   } catch (err) {
     console.error("post check failed:", err.message);
     return false;
+  }
+}
+
+// Cached per Lambda instance so Secrets Manager is read once, not on every request.
+let turnstileSecret;
+function getTurnstileSecret() {
+  if (!turnstileSecret) {
+    turnstileSecret = secrets
+      .send(new GetSecretValueCommand({ SecretId: process.env.TURNSTILE_SECRET_ID }))
+      .then((res) => JSON.parse(res.SecretString)[process.env.TURNSTILE_SECRET_KEY ?? "cloudflare"])
+      .catch((err) => {
+        turnstileSecret = undefined;
+        throw err;
+      });
+  }
+  return turnstileSecret;
+}
+
+/**
+ * Checks a Cloudflare Turnstile token. Returns "pass", "fail", or "error" when
+ * the verifier can't be reached. Passes everything when no secret is set.
+ */
+export async function verifyHuman(token, ip) {
+  if (!process.env.TURNSTILE_SECRET_ID) return "pass";
+  if (typeof token !== "string" || token === "") return "fail";
+  try {
+    const form = new URLSearchParams({ secret: await getTurnstileSecret(), response: token });
+    if (ip) form.set("remoteip", ip);
+    const res = await fetch(TURNSTILE_VERIFY_URL, { method: "POST", body: form });
+    if (!res.ok) throw new Error(`siteverify HTTP ${res.status}`);
+    return (await res.json()).success ? "pass" : "fail";
+  } catch (err) {
+    console.error("bot check failed:", err.message);
+    return "error";
   }
 }

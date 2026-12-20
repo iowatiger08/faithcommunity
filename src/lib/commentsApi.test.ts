@@ -22,13 +22,13 @@ describe("api", () => {
   });
 
   it("sends JSON bodies for writes", async () => {
-    await api.post("tok", "p", "sermons", "hi");
+    await api.post("tok", "p", "sermons", "hi", "human");
     expect(lastCall()[1]).toMatchObject({
       method: "POST",
-      body: JSON.stringify({ section: "sermons", body: "hi" }),
+      body: JSON.stringify({ section: "sermons", body: "hi", turnstileToken: "human" }),
       headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
     });
-    await api.post("tok", "p", "sermons", "hi", "c1");
+    await api.post("tok", "p", "sermons", "hi", "human", "c1");
     expect(JSON.parse(lastCall()[1].body as string)).toMatchObject({ parentId: "c1" });
   });
 
@@ -36,8 +36,8 @@ describe("api", () => {
     const cases: [() => Promise<unknown>, string, string][] = [
       [() => api.edit("t", "c1", "x"), "/comments/c1", "PATCH"],
       [() => api.remove("t", "c1"), "/comments/c1", "DELETE"],
-      [() => api.report("t", "c1"), "/comments/c1/report", "POST"],
-      [() => api.react("t", "p", "sermons", "pray", true), "/posts/p/reactions/pray", "PUT"],
+      [() => api.report("t", "c1", "h"), "/comments/c1/report", "POST"],
+      [() => api.react("t", "p", "sermons", "pray", true, "h"), "/posts/p/reactions/pray", "PUT"],
       [() => api.react("t", "p", "sermons", "pray", false), "/posts/p/reactions/pray", "DELETE"],
       [() => api.me("t"), "/me", "GET"],
       [() => api.setName("t", "Ruth"), "/me", "PUT"],
@@ -53,6 +53,13 @@ describe("api", () => {
     }
   });
 
+  it("sends the bot-check token with reports and new reactions", async () => {
+    await api.report("t", "c1", "human");
+    expect(JSON.parse(lastCall()[1].body as string)).toEqual({ turnstileToken: "human" });
+    await api.react("t", "p", "sermons", "pray", true, "human");
+    expect(JSON.parse(lastCall()[1].body as string)).toEqual({ section: "sermons", turnstileToken: "human" });
+  });
+
   it("throws an ApiError with the server's code", async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 429, json: () => Promise.resolve({ error: "slow_down" }) });
     await expect(api.me("t")).rejects.toMatchObject({ status: 429, code: "slow_down" });
@@ -66,7 +73,7 @@ describe("api", () => {
 
 describe("errorMessage", () => {
   it("gives a plain message for each known code", () => {
-    for (const code of ["slow_down", "suspended", "invalid_body", "invalid_name", "name_not_allowed"]) {
+    for (const code of ["slow_down", "suspended", "invalid_body", "invalid_name", "name_not_allowed", "verification_failed"]) {
       expect(errorMessage(new ApiError(400, code))).not.toBe("Something went wrong. Please try again.");
     }
     expect(errorMessage(new Error("x"))).toBe("Something went wrong. Please try again.");

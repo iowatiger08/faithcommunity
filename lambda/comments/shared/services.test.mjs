@@ -1,6 +1,6 @@
 import { vi, describe, it, expect, beforeEach } from "vitest";
 
-const sends = vi.hoisted(() => ({ comprehend: vi.fn(), ses: vi.fn(), cognito: vi.fn() }));
+const sends = vi.hoisted(() => ({ comprehend: vi.fn(), ses: vi.fn(), cognito: vi.fn(), secrets: vi.fn() }));
 
 const command = vi.hoisted(
   () => (name) =>
@@ -30,8 +30,14 @@ vi.mock("@aws-sdk/client-cognito-identity-provider", () => ({
   },
   AdminDeleteUserCommand: command("AdminDeleteUser"),
 }));
+vi.mock("@aws-sdk/client-secrets-manager", () => ({
+  SecretsManagerClient: class {
+    send = sends.secrets;
+  },
+  GetSecretValueCommand: command("GetSecretValue"),
+}));
 
-import { screen, notifyReview, deleteAccount, postExists } from "./services.mjs";
+import { screen, notifyReview, deleteAccount, postExists, verifyHuman } from "./services.mjs";
 
 beforeEach(() => {
   for (const s of Object.values(sends)) s.mockReset().mockResolvedValue({});
@@ -125,5 +131,57 @@ describe("postExists", () => {
   it("treats a network failure as not found", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     expect(await postExists("sermons", "offline-post")).toBe(false);
+  });
+});
+
+describe("verifyHuman", () => {
+  const verdict = (success) => ({ ok: true, json: async () => ({ success }) });
+
+  beforeEach(() => {
+    process.env.TURNSTILE_SECRET_ID = "test/cloudflare";
+    process.env.TURNSTILE_SECRET_KEY = "cloudflare";
+    sends.secrets.mockResolvedValue({
+      SecretString: JSON.stringify({ other: "unrelated", cloudflare: "test-secret" }),
+    });
+  });
+
+  it("sends the secret, token and IP to the verifier, reading the secret once", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(verdict(true));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await verifyHuman("tok", "203.0.113.7")).toBe("pass");
+    expect(await verifyHuman("tok", "203.0.113.7")).toBe("pass");
+    expect(sends.secrets).toHaveBeenCalledTimes(1);
+    expect(sends.secrets.mock.calls[0][0].input).toEqual({ SecretId: "test/cloudflare" });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    const form = new URLSearchParams(init.body);
+    expect(form.get("secret")).toBe("test-secret");
+    expect(form.get("response")).toBe("tok");
+    expect(form.get("remoteip")).toBe("203.0.113.7");
+  });
+
+  it("fails a token the verifier rejects, or a missing token without calling it", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(verdict(false));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await verifyHuman("tok", "203.0.113.7")).toBe("fail");
+    fetchMock.mockClear();
+    expect(await verifyHuman(undefined, "203.0.113.7")).toBe("fail");
+    expect(await verifyHuman("", "203.0.113.7")).toBe("fail");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns error when the verifier can't be reached", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    expect(await verifyHuman("tok", "203.0.113.7")).toBe("error");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 502 }));
+    expect(await verifyHuman("tok", "203.0.113.7")).toBe("error");
+  });
+
+  it("passes everything when no secret is configured", async () => {
+    delete process.env.TURNSTILE_SECRET_ID;
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await verifyHuman(undefined, "203.0.113.7")).toBe("pass");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
