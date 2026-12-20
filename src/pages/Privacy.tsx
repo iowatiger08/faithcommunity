@@ -76,6 +76,12 @@ export default function Privacy() {
                 The email address is used to reply to you, and for nothing
                 else. Writing in signs you up for nothing. There is no mailing list.
               </p>
+              <p className="mt-4">
+                To keep automated spam out, the form runs a check from
+                Cloudflare Turnstile before a message is sent. The check looks
+                at your browser and connection, not at what you write, and it
+                does not track you across other sites.
+              </p>
             </div>
 
             {commentsEnabled && (

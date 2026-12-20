@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { vi, describe, it, expect, beforeEach } from "vitest";
 import Contact from "./Contact";
@@ -34,9 +34,67 @@ function fillForm(
   });
 }
 
+interface TurnstileOptions { sitekey: string; callback: (token: string) => void }
+const turnstile = {
+  render: vi.fn<(el: HTMLElement, opts: TurnstileOptions) => string>(() => "widget-1"),
+  reset: vi.fn(),
+  remove: vi.fn(),
+};
+
 describe("Contact page", () => {
   beforeEach(() => {
     mockFetch.mockReset();
+    turnstile.render.mockClear();
+    turnstile.reset.mockClear();
+    turnstile.remove.mockClear();
+    vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "site-key-123");
+    (window as unknown as { turnstile: typeof turnstile }).turnstile = turnstile;
+  });
+
+  function solveChallenge(token = "tok-abc") {
+    const opts = turnstile.render.mock.calls[0][1];
+    act(() => opts.callback(token));
+  }
+
+  it("renders the verification widget with the site key", () => {
+    renderContact();
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+    expect(turnstile.render.mock.calls[0][1].sitekey).toBe("site-key-123");
+  });
+
+  it("sends the verification token and how long the form was open", async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true });
+    renderContact();
+    solveChallenge("tok-xyz");
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(screen.getByText("Thank you.")).toBeTruthy());
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as { token: string; elapsedMs: number };
+    expect(body.token).toBe("tok-xyz");
+    expect(typeof body.elapsedMs).toBe("number");
+    expect(body.elapsedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("asks the visitor to wait when the check has not finished", async () => {
+    renderContact();
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/verification check to finish/i)).toBeTruthy()
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("resets the widget after a failed submission so a new token is issued", async () => {
+    mockFetch.mockResolvedValueOnce({ ok: false });
+    renderContact();
+    solveChallenge();
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(screen.getByText(/Something went wrong/)).toBeTruthy());
+    expect(turnstile.reset).toHaveBeenCalledWith("widget-1");
   });
 
   it("says where a message goes and links to the privacy notice", () => {
@@ -79,6 +137,7 @@ describe("Contact page", () => {
   it("sends whatever a bot types into the honeypot", async () => {
     mockFetch.mockResolvedValueOnce({ ok: true });
     renderContact();
+    solveChallenge();
     fillForm();
     fireEvent.change(document.querySelector('input[name="website"]')!, {
       target: { value: "http://spam.example" },
@@ -102,6 +161,7 @@ describe("Contact page", () => {
   it("shows success confirmation after a successful submission", async () => {
     mockFetch.mockResolvedValueOnce({ ok: true });
     renderContact();
+    solveChallenge();
     fillForm();
     fireEvent.click(screen.getByRole("button", { name: /send message/i }));
 
@@ -114,6 +174,7 @@ describe("Contact page", () => {
   it("shows error message when fetch rejects", async () => {
     mockFetch.mockRejectedValueOnce(new Error("network error"));
     renderContact();
+    solveChallenge();
     fillForm();
     fireEvent.click(screen.getByRole("button", { name: /send message/i }));
 
@@ -125,6 +186,7 @@ describe("Contact page", () => {
   it("shows error message when the server returns a non-ok response", async () => {
     mockFetch.mockResolvedValueOnce({ ok: false });
     renderContact();
+    solveChallenge();
     fillForm();
     fireEvent.click(screen.getByRole("button", { name: /send message/i }));
 
@@ -136,6 +198,7 @@ describe("Contact page", () => {
   it("sends email, category, message, and honeypot in the request body", async () => {
     mockFetch.mockResolvedValueOnce({ ok: true });
     renderContact();
+    solveChallenge();
     fillForm("me@example.com", "General Question", "Hello.");
     fireEvent.click(screen.getByRole("button", { name: /send message/i }));
 
@@ -156,6 +219,7 @@ describe("Contact page", () => {
       new Promise((r) => { resolveFetch = r; })
     );
     renderContact();
+    solveChallenge();
     fillForm();
     const btn = screen.getByRole("button", { name: /send message/i });
     fireEvent.click(btn);

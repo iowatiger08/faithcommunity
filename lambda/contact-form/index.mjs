@@ -1,8 +1,10 @@
 import { ComprehendClient, DetectToxicContentCommand } from '@aws-sdk/client-comprehend';
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
+import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 
 const comprehend = new ComprehendClient({ region: 'us-west-2' });
 const ses = new SESClient({ region: 'us-west-2' });
+const secrets = new SecretsManagerClient({ region: 'us-west-2' });
 
 const RECIPIENT = process.env.RECIPIENT_EMAIL || 'hopeandtruthministry@gmail.com';
 const SENDER = process.env.SENDER_EMAIL || 'noreply@hopeandtruthministry.com';
@@ -13,6 +15,12 @@ const RATE_LIMIT = parseInt(process.env.RATE_LIMIT_PER_HOUR || '2', 10);
 const MAX_LINK_SCORE = parseInt(process.env.MAX_LINK_SCORE || '1', 10);
 const MAX_MESSAGE_LENGTH = parseInt(process.env.MAX_MESSAGE_LENGTH || '5000', 10);
 const MAX_EMAIL_LENGTH = 254; // RFC 5321 maximum
+// A person needs at least a few seconds to fill in the form; bots post instantly.
+const MIN_FILL_MS = parseInt(process.env.MIN_FILL_MS || '3000', 10);
+// Secrets Manager secret (JSON) holding the Turnstile secret key. Unset disables the check.
+const TURNSTILE_SECRET_ID = process.env.TURNSTILE_SECRET_ID || '';
+const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || 'cloudflare';
+const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 
 // Reject anything that isn't a single, whitespace-free address. The \s class
 // excludes newlines/tabs, so this also blocks CRLF injection into SES fields.
@@ -102,13 +110,46 @@ async function isToxic(text) {
   }
 }
 
-async function sendEmail(email, category, message) {
+// Cached per Lambda instance so Secrets Manager is read once, not on every submission.
+let turnstileSecret;
+async function getTurnstileSecret() {
+  if (!turnstileSecret) {
+    turnstileSecret = secrets
+      .send(new GetSecretValueCommand({ SecretId: TURNSTILE_SECRET_ID }))
+      .then((res) => JSON.parse(res.SecretString)[TURNSTILE_SECRET_KEY])
+      .catch((err) => {
+        turnstileSecret = undefined;
+        throw err;
+      });
+  }
+  return turnstileSecret;
+}
+
+// Returns 'pass', 'fail', or 'error' (verifier unreachable). On 'error' the
+// message is still delivered, marked unverified, so an outage does not lose
+// genuine prayer requests.
+async function verifyTurnstile(token, ip) {
+  try {
+    const secret = await getTurnstileSecret();
+    const form = new URLSearchParams({ secret, response: token });
+    if (ip !== 'unknown') form.set('remoteip', ip);
+    const res = await fetch(TURNSTILE_VERIFY_URL, { method: 'POST', body: form });
+    if (!res.ok) throw new Error(`siteverify HTTP ${res.status}`);
+    const data = await res.json();
+    return data.success ? 'pass' : 'fail';
+  } catch (err) {
+    console.error('Turnstile verify error:', err.message);
+    return 'error';
+  }
+}
+
+async function sendEmail(email, category, message, unverified = false) {
   await ses.send(new SendEmailCommand({
     Source: SENDER,
     Destination: { ToAddresses: [RECIPIENT] },
     ReplyToAddresses: [email],
     Message: {
-      Subject: { Data: `Contact Form: ${category}` },
+      Subject: { Data: `${unverified ? '[Unverified] ' : ''}Contact Form: ${category}` },
       Body: { Text: { Data: `Category: ${category}\nFrom: ${email}\n\n${message}` } },
     },
   }));
@@ -132,12 +173,11 @@ export const handler = async (event) => {
     return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
 
-  // Origin enforcement — reject a cross-site browser POST (Origin present but not
-  // in the allowlist). A *missing* Origin is allowed through: some privacy tools
-  // strip it from same-site requests, and the header is trivially spoofable
-  // anyway, so this is a first filter, not the last line of defense.
+  // Origin enforcement — browsers always send Origin on this cross-origin POST,
+  // so a missing or unknown Origin means a script posting to the API directly.
+  // The header is spoofable, so this is a first filter; Turnstile is the real one.
   const origin = event.headers?.origin || event.headers?.Origin || '';
-  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+  if (!ALLOWED_ORIGINS.has(origin)) {
     return { statusCode: 403, headers, body: JSON.stringify({ error: 'Forbidden' }) };
   }
 
@@ -148,7 +188,7 @@ export const handler = async (event) => {
     return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid JSON' }) };
   }
 
-  const { email, category, message, website } = body;
+  const { email, category, message, website, token, elapsedMs } = body;
 
   // Honeypot — bots fill in this hidden field, humans don't
   if (website) {
@@ -165,11 +205,30 @@ export const handler = async (event) => {
     return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid input' }) };
   }
 
-  // Rate limiting — silent discard
   const ip =
     event.requestContext?.http?.sourceIp ||
     event.requestContext?.identity?.sourceIp ||
     'unknown';
+
+  // Fill time — silent discard
+  if (typeof elapsedMs !== 'number' || elapsedMs < MIN_FILL_MS) {
+    console.log(`Submitted too fast from ${ip}, discarding`);
+    return { statusCode: 200, headers, body: JSON.stringify({ ok: true }) };
+  }
+
+  // Bot verification — a visible error, so a person with an expired token can retry
+  let unverified = false;
+  if (TURNSTILE_SECRET_ID) {
+    const verdict =
+      typeof token === 'string' && token ? await verifyTurnstile(token, ip) : 'fail';
+    if (verdict === 'fail') {
+      console.log(`Verification failed from ${ip}`);
+      return { statusCode: 400, headers, body: JSON.stringify({ error: 'Verification failed' }) };
+    }
+    unverified = verdict === 'error';
+  }
+
+  // Rate limiting — silent discard
   if (!checkRateLimit(ip)) {
     console.log(`Rate limit exceeded for ${ip}`);
     return { statusCode: 200, headers, body: JSON.stringify({ ok: true }) };
@@ -188,7 +247,7 @@ export const handler = async (event) => {
   }
 
   try {
-    await sendEmail(email, category, message.trim());
+    await sendEmail(email, category, message.trim(), unverified);
   } catch (err) {
     console.error('SES send error:', err.message);
     return { statusCode: 500, headers, body: JSON.stringify({ error: 'Failed to send' }) };

@@ -1,16 +1,23 @@
 /**
  * Unit tests for the contact form Lambda handler.
  * AWS SDK clients are mocked so tests run without credentials.
- * Focus: honeypot, rate limiting, category validation, CORS.
+ * Focus: honeypot, rate limiting, category validation, CORS, bot checks.
  */
 import { vi, describe, it, expect, beforeEach } from "vitest";
 
 // Shared send spies so tests can control toxicity results and assert whether
 // an email was actually sent.
-const { sesSend, comprehendSend } = vi.hoisted(() => ({
-  sesSend: vi.fn(),
-  comprehendSend: vi.fn(),
-}));
+const { sesSend, comprehendSend, secretsSend, fetchMock } = vi.hoisted(() => {
+  process.env.TURNSTILE_SECRET_ID = "test/cloudflare";
+  process.env.TURNSTILE_SECRET_KEY = "cloudflare";
+  return {
+    sesSend: vi.fn(),
+    comprehendSend: vi.fn(),
+    secretsSend: vi.fn(),
+    fetchMock: vi.fn(),
+  };
+});
+vi.stubGlobal("fetch", fetchMock);
 vi.mock("@aws-sdk/client-comprehend", () => ({
   ComprehendClient: class {
     send = comprehendSend;
@@ -21,7 +28,21 @@ vi.mock("@aws-sdk/client-ses", () => ({
   SESClient: class {
     send = sesSend;
   },
-  SendEmailCommand: class {},
+  SendEmailCommand: class {
+    constructor(input) {
+      this.input = input;
+    }
+  },
+}));
+vi.mock("@aws-sdk/client-secrets-manager", () => ({
+  SecretsManagerClient: class {
+    send = secretsSend;
+  },
+  GetSecretValueCommand: class {
+    constructor(input) {
+      this.input = input;
+    }
+  },
 }));
 
 const cleanToxicity = { ResultList: [{ Labels: [{ Score: 0.1, Name: "HATE_SPEECH" }] }] };
@@ -31,7 +52,17 @@ beforeEach(() => {
   sesSend.mockResolvedValue({});
   comprehendSend.mockReset();
   comprehendSend.mockResolvedValue(cleanToxicity);
+  secretsSend.mockReset();
+  secretsSend.mockResolvedValue({
+    SecretString: JSON.stringify({ other: "unrelated", cloudflare: "test-secret" }),
+  });
+  fetchMock.mockReset();
+  fetchMock.mockResolvedValue(turnstileResult(true));
 });
+
+function turnstileResult(success) {
+  return { ok: true, json: async () => ({ success }) };
+}
 
 import { handler } from "./index.mjs";
 
@@ -55,6 +86,8 @@ const validBody = {
   category: "Prayer Request",
   message: "Please hold my family in prayer.",
   website: "",
+  token: "turnstile-token",
+  elapsedMs: 20000,
 };
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -177,12 +210,12 @@ describe("valid submission", () => {
 });
 
 describe("origin enforcement", () => {
-  it("allows a POST with no Origin header (privacy tools strip it)", async () => {
+  it("rejects a POST with no Origin header (scripts posting to the API)", async () => {
     const event = makeEvent(validBody);
     delete event.headers.origin;
     const res = await handler(event);
-    expect(res.statusCode).toBe(200);
-    expect(sesSend).toHaveBeenCalledTimes(1);
+    expect(res.statusCode).toBe(403);
+    expect(sesSend).not.toHaveBeenCalled();
   });
 
   it("rejects a POST from a disallowed origin", async () => {
@@ -337,12 +370,14 @@ describe("event shapes", () => {
     const event = {
       httpMethod: "POST",
       requestContext: { identity: { sourceIp: "10.9.9.9" } },
-      headers: {},
+      headers: { origin: "https://hopeandtruthministry.com" },
       body: JSON.stringify(validBody),
     };
     const res = await handler(event);
     expect(res.statusCode).toBe(200);
     expect(sesSend).toHaveBeenCalledTimes(1);
+    const form = new URLSearchParams(fetchMock.mock.calls[0][1].body);
+    expect(form.get("remoteip")).toBe("10.9.9.9");
   });
 });
 
@@ -363,5 +398,77 @@ describe("missing body", () => {
     const res = await handler(event);
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).error).toBe("Invalid input");
+  });
+});
+
+describe("fill time", () => {
+  it("silently discards a form submitted faster than a person can type", async () => {
+    const res = await handler(makeEvent({ ...validBody, elapsedMs: 800 }));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).ok).toBe(true);
+    expect(sesSend).not.toHaveBeenCalled();
+  });
+
+  it("silently discards a submission with no fill time", async () => {
+    const body = { ...validBody };
+    delete body.elapsedMs;
+    const res = await handler(makeEvent(body));
+    expect(res.statusCode).toBe(200);
+    expect(sesSend).not.toHaveBeenCalled();
+  });
+});
+
+describe("bot verification", () => {
+  it("rejects a submission with no verification token", async () => {
+    const body = { ...validBody };
+    delete body.token;
+    const res = await handler(makeEvent(body));
+    expect(res.statusCode).toBe(400);
+    expect(sesSend).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a token the verifier does not accept", async () => {
+    fetchMock.mockResolvedValueOnce(turnstileResult(false));
+    const res = await handler(makeEvent(validBody));
+    expect(res.statusCode).toBe(400);
+    expect(sesSend).not.toHaveBeenCalled();
+  });
+
+  it("sends the secret, token and visitor IP to the verifier", async () => {
+    const ip = freshIp();
+    await handler(makeEvent(validBody, ip));
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    const form = new URLSearchParams(init.body);
+    expect(form.get("secret")).toBe("test-secret");
+    expect(form.get("response")).toBe("turnstile-token");
+    expect(form.get("remoteip")).toBe(ip);
+  });
+
+  it("reads the secret's JSON key from Secrets Manager, once per instance", async () => {
+    // Fresh module so the cached secret from earlier tests is not reused.
+    vi.resetModules();
+    const { handler: freshHandler } = await import("./index.mjs");
+    await freshHandler(makeEvent(validBody));
+    await freshHandler(makeEvent(validBody));
+    expect(secretsSend).toHaveBeenCalledTimes(1);
+    expect(secretsSend.mock.calls[0][0].input).toEqual({ SecretId: "test/cloudflare" });
+    expect(sesSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("delivers with an [Unverified] subject when the verifier is unreachable", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("network down"));
+    const res = await handler(makeEvent(validBody));
+    expect(res.statusCode).toBe(200);
+    expect(sesSend).toHaveBeenCalledTimes(1);
+    const cmd = sesSend.mock.calls[0][0];
+    expect(cmd.input.Message.Subject.Data).toMatch(/^\[Unverified\] /);
+  });
+
+  it("does not mark a verified message as unverified", async () => {
+    await handler(makeEvent(validBody));
+    const cmd = sesSend.mock.calls[0][0];
+    expect(cmd.input.Message.Subject.Data).toBe("Contact Form: Prayer Request");
   });
 });
