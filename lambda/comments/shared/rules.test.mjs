@@ -51,6 +51,10 @@ describe("normalizeDisplayName", () => {
 describe("slug, section and reaction checks", () => {
   it("accepts post slugs and rejects anything path-like", () => {
     expect(isValidSlug("fear-of-talents-matthew-25-proper-28a")).toBe(true);
+    // Some Blogger slugs carry an underscore, e.g. "preparing-way_1".
+    expect(isValidSlug("preparing-way_1")).toBe(true);
+    expect(isValidSlug("_leading")).toBe(false);
+    expect(isValidSlug("a/b")).toBe(false);
     expect(isValidSlug("../etc")).toBe(false);
     expect(isValidSlug("")).toBe(false);
     expect(isValidSlug("a".repeat(201))).toBe(false);
