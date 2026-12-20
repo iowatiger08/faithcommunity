@@ -149,6 +149,7 @@ async function editComment(event) {
   const user = requireUser(event);
   const comment = await requireComment(event.pathParameters?.id);
   if (!canModify(comment, user)) throw new HttpError(403, "forbidden");
+  await requireActive(user);
   const body = normalizeBody(parseBody(event).body);
   if (!body) throw new HttpError(400, "invalid_body");
 
@@ -224,6 +225,7 @@ async function getMe(event) {
 
 async function putMe(event) {
   const user = requireUser(event);
+  await requireActive(user);
   const displayName = normalizeDisplayName(parseBody(event).displayName);
   if (!displayName) throw new HttpError(400, "invalid_name");
   if ((await screen(displayName)).flagged) throw new HttpError(400, "name_not_allowed");

@@ -307,6 +307,17 @@ describe("editing and deleting", () => {
     expect(gone.status).toBe(404);
   });
 
+  it("does not let a suspended author edit, but still lets them delete", async () => {
+    const { commentId } = (await postComment(ruth)).body.comment;
+    db.profiles.get(ruth.sub).suspended = true;
+    const opts = { user: ruth, params: { id: commentId }, body: { body: "edited" } };
+    const res = await call("PATCH /comments/{id}", opts);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("suspended");
+    expect(db.comments.get(commentId).body).not.toBe("edited");
+    expect((await call("DELETE /comments/{id}", opts)).status).toBe(200);
+  });
+
   it("deletes the author's own comment for good", async () => {
     const { commentId } = (await postComment(ruth)).body.comment;
     const res = await call("DELETE /comments/{id}", { user: ruth, params: { id: commentId } });
@@ -406,6 +417,15 @@ describe("account", () => {
     const res = await call("PUT /me", { user: ruth, body: { displayName: "Rude Name" } });
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("name_not_allowed");
+  });
+
+  it("does not let a suspended account change its name", async () => {
+    await postComment(ruth);
+    db.profiles.get(ruth.sub).suspended = true;
+    const res = await call("PUT /me", { user: ruth, body: { displayName: "Ruth B" } });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("suspended");
+    expect([...db.comments.values()][0].displayName).toBe("Ruth");
   });
 
   it("deletes everything the account owns, then the account", async () => {
