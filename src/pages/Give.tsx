@@ -10,9 +10,10 @@ import PageHead from "~/components/PageHead";
 //                    e.g. "https://www.paypal.com/paypalme/HopeAndTruth"
 const VENMO_USERNAME: string = "";
 const PAYPAL_URL: string = "https://paypal.me/tonyehansen1";
+const BUY_ME_A_COFFEE_URL: string = "https://buymeacoffee.com/thansen";
 
 const venmoUrl = VENMO_USERNAME ? `https://venmo.com/u/${VENMO_USERNAME}` : "";
-const givingLive = Boolean(venmoUrl || PAYPAL_URL);
+const givingLive = Boolean(venmoUrl || PAYPAL_URL || BUY_ME_A_COFFEE_URL);
 
 export default function Give() {
   return (
@@ -67,6 +68,16 @@ export default function Give() {
                 className="px-5 py-3 border border-ink/20 rounded font-medium hover:border-ink/40"
               >
                 Give with PayPal
+              </a>
+            )}
+            {BUY_ME_A_COFFEE_URL && (
+              <a
+                href={BUY_ME_A_COFFEE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-5 py-3 border border-ink/20 rounded font-medium hover:border-ink/40"
+              >
+                Buy me a coffee
               </a>
             )}
           </div>
