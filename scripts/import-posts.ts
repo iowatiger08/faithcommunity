@@ -2,7 +2,8 @@
 /**
  * Fetch new posts from the Blogger feed and import them into the corpus.
  *
- * Checks the most recent posts against the existing slugs in posts.json.
+ * Checks the most recent posts against the existing slugs and Blogger post
+ * IDs in posts.json. Matching on ID too lets a slug be renamed locally.
  * Newly discovered posts are added to posts.json + classified.jsonl and
  * sync-content is run automatically so they appear on the next build.
  *
@@ -397,11 +398,12 @@ async function main() {
   const deploy = args.includes("--deploy");
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-  // Load existing slugs
+  // Load existing slugs and Blogger post IDs
   const postsData = JSON.parse(
     readFileSync(resolve(repoRoot, POSTS_PATH), "utf8"),
-  ) as { count: number; posts: Array<{ slug: string }> };
+  ) as { count: number; posts: Array<{ slug: string; id?: string }> };
   const existingSlugs = new Set(postsData.posts.map((p) => p.slug));
+  const existingIds = new Set(postsData.posts.map((p) => p.id));
 
   const clsText = readFileSync(resolve(repoRoot, CLS_PATH), "utf8");
   const classifiedSlugs = new Set<string>();
@@ -429,7 +431,7 @@ async function main() {
   for (const entry of entries) {
     const slug = slugFromEntry(entry);
     if (!slug) continue;
-    if (existingSlugs.has(slug)) continue;
+    if (existingSlugs.has(slug) || existingIds.has(entry.id.$t)) continue;
 
     const post = buildPost(entry);
     const cls = classify(post);

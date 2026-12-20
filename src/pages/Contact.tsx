@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
 import PageHead from "~/components/PageHead";
@@ -11,6 +11,23 @@ const CATEGORIES = [
 ];
 
 const API_URL = import.meta.env.VITE_CONTACT_API_URL;
+const TURNSTILE_SCRIPT =
+  "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+
+interface Turnstile {
+  render: (
+    el: HTMLElement,
+    opts: { sitekey: string; callback: (token: string) => void; "expired-callback": () => void }
+  ) => string;
+  reset: (widgetId: string) => void;
+  remove: (widgetId: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: Turnstile;
+  }
+}
 
 export default function Contact() {
   const [email, setEmail] = useState("");
@@ -20,10 +37,55 @@ export default function Contact() {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [token, setToken] = useState("");
+  const widgetRef = useRef<HTMLDivElement>(null);
+  const widgetId = useRef<string | null>(null);
+  const openedAt = useRef(0);
+
+  // Read at render so tests can stub it; Vite inlines it at build.
+  const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY ?? "";
+
+  useEffect(() => {
+    openedAt.current = Date.now();
+    if (siteKey === "") return;
+
+    function renderWidget() {
+      if (!window.turnstile || !widgetRef.current || widgetId.current !== null) return;
+      widgetId.current = window.turnstile.render(widgetRef.current, {
+        sitekey: siteKey,
+        callback: setToken,
+        "expired-callback": () => setToken(""),
+      });
+    }
+
+    let script: HTMLScriptElement | null = null;
+    if (window.turnstile) {
+      renderWidget();
+    } else {
+      script = document.querySelector(`script[src="${TURNSTILE_SCRIPT}"]`);
+      if (!script) {
+        script = document.createElement("script");
+        script.src = TURNSTILE_SCRIPT;
+        script.async = true;
+        document.head.appendChild(script);
+      }
+      script.addEventListener("load", renderWidget);
+    }
+
+    return () => {
+      script?.removeEventListener("load", renderWidget);
+      if (widgetId.current !== null) window.turnstile?.remove(widgetId.current);
+      widgetId.current = null;
+    };
+  }, [siteKey]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError("");
+    if (siteKey !== "" && token === "") {
+      setError("Please wait for the verification check to finish, then send again.");
+      return;
+    }
     setLoading(true);
 
     try {
@@ -31,12 +93,22 @@ export default function Contact() {
       const res = await fetch(API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, category, message, website: honeypot }),
+        body: JSON.stringify({
+          email,
+          category,
+          message,
+          website: honeypot,
+          token,
+          elapsedMs: Date.now() - openedAt.current,
+        }),
       });
       if (!res.ok) throw new Error("submission failed");
       setSubmitted(true);
     } catch {
       setError("Something went wrong. Please try again or check back later.");
+      // A token is single-use, so get a fresh one for the retry.
+      setToken("");
+      if (widgetId.current !== null) window.turnstile?.reset(widgetId.current);
     } finally {
       setLoading(false);
     }
@@ -157,6 +229,8 @@ export default function Contact() {
               <span className="italic">(coming soon)</span>
             </span>
           </label>
+
+          {siteKey !== "" && <div ref={widgetRef} />}
 
           {error && <p className="text-sm text-red-600">{error}</p>}
 

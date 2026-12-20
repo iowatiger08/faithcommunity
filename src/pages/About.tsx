@@ -149,6 +149,34 @@ export default function About() {
         </li>
       </ul>
 
+      <h2 className="font-serif text-2xl mt-16 mb-4">Who is Tony?</h2>
+      <div className="space-y-4 text-ink/80 max-w-prose leading-relaxed">
+        <p>
+          Tony is a software engineer in Des Moines, who also engages in ministry.
+          Tony shares thoughts and sermons written for ministry.
+        </p>
+        <p>
+          To summarize Tony&apos;s ministry journey, Tony grew up Catholic and
+          converted to Protestant some years ago. Tony serves in outreach
+          ministries like UBFM, leads worship for area retirement centers, and
+          has worked as pastor and pastor supply for area churches. You may see
+          influences from commentators of Working Preacher, Richard Rohr and of
+          course the Bible. Tony has also studied Asian traditions like Taoism
+          and Buddhism as a deeper dive into martial arts study.
+        </p>
+        <p>
+          Tony is an avid martial artist and cyclist. Aside from seminary work at
+          Chicago Theological Seminary and UCC Pathways, Tony has an MBA and PhD
+          and is currently a member at Windsor Heights Lutheran Church in Central
+          Iowa.
+        </p>
+        <p>
+          Tony appreciates the many ways people come to our Creator and that all
+          people are God&apos;s children. Tony prays these bits are rewarding for
+          you.
+        </p>
+      </div>
+
       <h2 className="font-serif text-2xl mt-16 mb-4">You are welcome here</h2>
       <div className="space-y-4 text-ink/80 max-w-prose leading-relaxed">
         <p>

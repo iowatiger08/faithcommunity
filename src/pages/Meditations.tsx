@@ -449,9 +449,7 @@ export default function Meditations() {
       <div className="mt-10 pt-6 border-t border-ink/10 space-y-3">
         <p className="text-ink/70 text-sm leading-relaxed max-w-prose">
           Looking for sermon and worship materials? Visit{" "}
-          <Link to="/publications" className="text-accent underline">Publications</Link>.{" "}
-          For those exploring ministry, see the{" "}
-          <Link to="/ordination" className="text-accent underline">Ordination</Link> page.
+          <Link to="/publications" className="text-accent underline">Publications</Link>.
         </p>
         <p className="text-xs text-ink/50">
           Original content on this page is &copy; Tony E Hansen / Hope and Truth Ministry.
