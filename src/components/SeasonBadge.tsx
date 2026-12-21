@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { currentSeason, type CurrentSeason } from "~/lib/liturgical";
+import { currentSeason } from "~/lib/liturgical";
+import { useClientValue } from "~/lib/useClientValue";
 
 /** Vanderbilt Divinity Library's RCL — the readings for the current season. */
 export const VANDERBILT_RCL = "https://lectionary.library.vanderbilt.edu/";
@@ -10,11 +10,7 @@ export const VANDERBILT_RCL = "https://lectionary.library.vanderbilt.edu/";
  * mount to avoid an SSG/hydration mismatch. The dot uses the seasonal accent.
  */
 export default function SeasonBadge() {
-  // Lazy initializer runs only on the client; returns null during SSG so
-  // the server-rendered output is stable regardless of build date.
-  const [season] = useState<CurrentSeason | null>(() =>
-    typeof window !== "undefined" ? currentSeason() : null,
-  );
+  const season = useClientValue(() => currentSeason());
 
   if (!season) return null;
 
