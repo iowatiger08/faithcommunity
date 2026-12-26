@@ -59,6 +59,7 @@ const services = vi.hoisted(() => ({
   notifyReview: vi.fn(),
   deleteAccount: vi.fn(),
   postExists: vi.fn(),
+  verifyHuman: vi.fn(),
 }));
 vi.mock("./shared/services.mjs", () => services);
 
@@ -75,6 +76,7 @@ function call(routeKey, { user, params = {}, body } = {}) {
     body: body === undefined ? undefined : JSON.stringify(body),
     requestContext: user
       ? {
+          http: { sourceIp: "203.0.113.7" },
           authorizer: {
             jwt: {
               claims: {
@@ -97,7 +99,7 @@ function postComment(user, text = "Thank you for this.", extra = {}) {
   return call("POST /posts/{slug}/comments", {
     user,
     params: { slug: SLUG },
-    body: { section: "sermons", body: text, ...extra },
+    body: { section: "sermons", body: text, turnstileToken: "human-token", ...extra },
   });
 }
 
@@ -108,6 +110,7 @@ beforeEach(() => {
   services.notifyReview.mockReset().mockResolvedValue(undefined);
   services.deleteAccount.mockReset().mockResolvedValue(undefined);
   services.postExists.mockReset().mockResolvedValue(true);
+  services.verifyHuman.mockReset().mockResolvedValue("pass");
   db.profiles.set(ruth.sub, { sub: ruth.sub, displayName: "Ruth" });
   db.profiles.set(sam.sub, { sub: sam.sub, displayName: "Sam" });
 });
@@ -307,11 +310,71 @@ describe("editing and deleting", () => {
     expect(gone.status).toBe(404);
   });
 
+  it("does not let a suspended author edit, but still lets them delete", async () => {
+    const { commentId } = (await postComment(ruth)).body.comment;
+    db.profiles.get(ruth.sub).suspended = true;
+    const opts = { user: ruth, params: { id: commentId }, body: { body: "edited" } };
+    const res = await call("PATCH /comments/{id}", opts);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("suspended");
+    expect(db.comments.get(commentId).body).not.toBe("edited");
+    expect((await call("DELETE /comments/{id}", opts)).status).toBe(200);
+  });
+
   it("deletes the author's own comment for good", async () => {
     const { commentId } = (await postComment(ruth)).body.comment;
     const res = await call("DELETE /comments/{id}", { user: ruth, params: { id: commentId } });
     expect(res.status).toBe(200);
     expect(db.comments.has(commentId)).toBe(false);
+  });
+});
+
+describe("bot check", () => {
+  const react = (user, method = "PUT") =>
+    call(`${method} /posts/{slug}/reactions/{kind}`, {
+      user,
+      params: { slug: SLUG, kind: "pray" },
+      body: method === "PUT" ? { section: "sermons", turnstileToken: "human-token" } : undefined,
+    });
+
+  it("passes the token and the caller's IP to the verifier", async () => {
+    await postComment(ruth);
+    expect(services.verifyHuman).toHaveBeenCalledWith("human-token", "203.0.113.7");
+  });
+
+  it("refuses a comment that fails the check and stores nothing", async () => {
+    services.verifyHuman.mockResolvedValue("fail");
+    const res = await postComment(ruth);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("verification_failed");
+    expect(db.comments.size).toBe(0);
+  });
+
+  it("refuses a reaction that fails the check, but removing one needs no check", async () => {
+    services.verifyHuman.mockResolvedValue("fail");
+    expect((await react(ruth)).status).toBe(400);
+    expect(db.reactions.size).toBe(0);
+    services.verifyHuman.mockClear();
+    expect((await react(ruth, "DELETE")).status).toBe(200);
+    expect(services.verifyHuman).not.toHaveBeenCalled();
+  });
+
+  it("refuses a report that fails the check", async () => {
+    const { commentId } = (await postComment(ruth)).body.comment;
+    services.verifyHuman.mockResolvedValue("fail");
+    const res = await call("POST /comments/{id}/report", {
+      user: sam,
+      params: { id: commentId },
+      body: { turnstileToken: "human-token" },
+    });
+    expect(res.status).toBe(400);
+    expect(db.comments.get(commentId).reportCount).toBe(0);
+  });
+
+  it("lets actions through when the verifier can't be reached", async () => {
+    services.verifyHuman.mockResolvedValue("error");
+    expect((await postComment(ruth)).status).toBe(201);
+    expect((await react(ruth)).status).toBe(200);
   });
 });
 
@@ -406,6 +469,15 @@ describe("account", () => {
     const res = await call("PUT /me", { user: ruth, body: { displayName: "Rude Name" } });
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("name_not_allowed");
+  });
+
+  it("does not let a suspended account change its name", async () => {
+    await postComment(ruth);
+    db.profiles.get(ruth.sub).suspended = true;
+    const res = await call("PUT /me", { user: ruth, body: { displayName: "Ruth B" } });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("suspended");
+    expect([...db.comments.values()][0].displayName).toBe("Ruth");
   });
 
   it("deletes everything the account owns, then the account", async () => {

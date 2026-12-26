@@ -1,18 +1,16 @@
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import { getAllPosts, formatDate } from "~/lib/content";
 import PageHead from "~/components/PageHead";
 import { VANDERBILT_RCL } from "~/components/SeasonBadge";
-import { rclReadingsForDate, VANDERBILT_RCL_DAILY, type RclReadings } from "~/lib/rcl";
+import { rclReadingsForDate, VANDERBILT_RCL_DAILY } from "~/lib/rcl";
 import { today } from "~/lib/liturgical";
+import { useClientValue } from "~/lib/useClientValue";
 
 export default function Home() {
   const recent = getAllPosts().slice(0, 3);
   // "This Sunday" depends on the visitor's date, so it's computed on the
   // client only (as in SeasonBadge) and left out of the static HTML.
-  const [sunday] = useState<RclReadings | null>(() =>
-    typeof window !== "undefined" ? rclReadingsForDate(today()) : null,
-  );
+  const sunday = useClientValue(() => rclReadingsForDate(today()));
   const linkClass = "text-accent underline underline-offset-2 hover:no-underline";
 
   return (

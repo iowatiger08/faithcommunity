@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
 import PageHead from "~/components/PageHead";
+import { TURNSTILE_SCRIPT } from "~/lib/turnstile";
 
 const CATEGORIES = [
   "Prayer Request",
@@ -11,24 +12,6 @@ const CATEGORIES = [
 ];
 
 const API_URL = import.meta.env.VITE_CONTACT_API_URL;
-const TURNSTILE_SCRIPT =
-  "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-
-interface Turnstile {
-  render: (
-    el: HTMLElement,
-    opts: { sitekey: string; callback: (token: string) => void; "expired-callback": () => void }
-  ) => string;
-  reset: (widgetId: string) => void;
-  remove: (widgetId: string) => void;
-}
-
-declare global {
-  interface Window {
-    turnstile?: Turnstile;
-  }
-}
-
 export default function Contact() {
   const [email, setEmail] = useState("");
   const [category, setCategory] = useState("");

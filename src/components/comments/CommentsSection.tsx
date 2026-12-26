@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { createAccount, signIn, signOut, useAuth } from "~/lib/auth";
-import { api, errorMessage } from "~/lib/commentsApi";
+import { api, ApiError, errorMessage } from "~/lib/commentsApi";
+import { useTurnstile } from "~/lib/turnstile";
 import DisplayNameForm from "./DisplayNameForm";
 import type { Comment, PostThread, ReactionKind, Reactions } from "~/lib/commentsApi";
 
@@ -22,12 +23,24 @@ interface Props {
   section: string;
 }
 
+/** Runs the bot check; resolves with a single-use token for one action. */
+type Human = () => Promise<string>;
+
 export default function CommentsSection({ slug, section }: Props) {
   const auth = useAuth();
   const [thread, setThread] = useState<PostThread | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [version, setVersion] = useState(0);
+  const { ref: turnstileRef, getToken } = useTurnstile();
+  // A check that can't run (blocked script, error) reads as a failed verification.
+  const human = useCallback<Human>(
+    () =>
+      getToken().catch(() => {
+        throw new ApiError(400, "verification_failed");
+      }),
+    [getToken],
+  );
 
   // Bumping the version re-reads the thread after any change.
   const load = useCallback(() => {
@@ -82,8 +95,11 @@ export default function CommentsSection({ slug, section }: Props) {
         token={auth.token}
         slug={slug}
         section={section}
+        human={human}
         onChange={setReactions}
       />
+      {/* Shows a checkbox only when Cloudflare needs one. */}
+      <div ref={turnstileRef} className="mt-4" />
 
       <h2 className="font-serif text-2xl mt-10 mb-4">
         Comments{thread.comments.length > 0 && ` (${thread.comments.length})`}
@@ -110,7 +126,7 @@ export default function CommentsSection({ slug, section }: Props) {
           <CommentForm
             label={`Comment as ${displayName}`}
             onSubmit={async (body) => {
-              await api.post(auth.token!, slug, section, body);
+              await api.post(auth.token!, slug, section, body, await human());
               await load();
             }}
           />
@@ -134,20 +150,21 @@ export default function CommentsSection({ slug, section }: Props) {
             <CommentItem
               comment={c}
               token={auth.token}
+              human={human}
               canReply={displayName !== null}
               onChanged={load}
               onReply={async (body) => {
-                await api.post(auth.token!, slug, section, body, c.commentId);
+                await api.post(auth.token!, slug, section, body, await human(), c.commentId);
                 await load();
               }}
             />
-            <Replies replies={repliesTo(c.commentId)} token={auth.token} onChanged={load} />
+            <Replies replies={repliesTo(c.commentId)} token={auth.token} human={human} onChanged={load} />
           </li>
         ))}
         {orphanParents.map((id) => (
           <li key={id}>
             <p className="text-sm text-ink/50 italic">This comment was deleted.</p>
-            <Replies replies={repliesTo(id)} token={auth.token} onChanged={load} />
+            <Replies replies={repliesTo(id)} token={auth.token} human={human} onChanged={load} />
           </li>
         ))}
       </ol>
@@ -158,10 +175,12 @@ export default function CommentsSection({ slug, section }: Props) {
 function Replies({
   replies,
   token,
+  human,
   onChanged,
 }: {
   replies: Comment[];
   token: string | null;
+  human: Human;
   onChanged: () => Promise<void>;
 }) {
   if (replies.length === 0) return null;
@@ -169,7 +188,7 @@ function Replies({
     <ol className="mt-4 ml-6 pl-4 border-l border-ink/10 space-y-4">
       {replies.map((r) => (
         <li key={r.commentId}>
-          <CommentItem comment={r} token={token} canReply={false} onChanged={onChanged} />
+          <CommentItem comment={r} token={token} human={human} canReply={false} onChanged={onChanged} />
         </li>
       ))}
     </ol>
@@ -181,12 +200,14 @@ function ReactionBar({
   token,
   slug,
   section,
+  human,
   onChange,
 }: {
   reactions: Reactions;
   token: string | null;
   slug: string;
   section: string;
+  human: Human;
   onChange: (r: Reactions) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -198,7 +219,7 @@ function ReactionBar({
     setError("");
     try {
       const on = !reactions.mine.includes(kind);
-      onChange((await api.react(token, slug, section, kind, on)).reactions);
+      onChange((await api.react(token, slug, section, kind, on, on ? await human() : undefined)).reactions);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -236,12 +257,14 @@ function ReactionBar({
 function CommentItem({
   comment,
   token,
+  human,
   canReply,
   onChanged,
   onReply,
 }: {
   comment: Comment;
   token: string | null;
+  human: Human;
   canReply: boolean;
   onChanged: () => Promise<void>;
   onReply?: (body: string) => Promise<void>;
@@ -332,7 +355,7 @@ function CommentItem({
                 type="button"
                 className={buttonClass}
                 onClick={() => void run(async () => {
-                  await api.report(token, comment.commentId);
+                  await api.report(token, comment.commentId, await human());
                   setReported(true);
                 })}
               >

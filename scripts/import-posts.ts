@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
+import { uniqueSlug } from "./import-slug";
 import {
   parseDate,
   lectionaryYear,
@@ -431,16 +432,19 @@ async function main() {
   for (const entry of entries) {
     const slug = slugFromEntry(entry);
     if (!slug) continue;
-    if (existingSlugs.has(slug) || existingIds.has(entry.id.$t)) continue;
+    // Match on Blogger ID only: Blogger reuses filenames across years.
+    if (existingIds.has(entry.id.$t)) continue;
 
-    const post = buildPost(entry);
+    const built = buildPost(entry);
+    const post = { ...built, slug: uniqueSlug(slug, built.published_date, existingSlugs) };
+    existingSlugs.add(post.slug);
     const cls = classify(post);
     newPosts.push(post);
     newCls.push(cls);
 
     const decision = cls.classification.publish_decision;
     const section = cls.classification.publish_section ?? "(review needed)";
-    console.log(`  NEW  ${slug}`);
+    console.log(`  NEW  ${post.slug}`);
     console.log(`       ${post.published_date}  →  ${decision} / ${section}`);
     if (cls.classification.notes.length) {
       for (const n of cls.classification.notes) console.log(`       ⚠  ${n}`);

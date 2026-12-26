@@ -72,23 +72,24 @@ const enc = encodeURIComponent;
 export const api = {
   thread: (slug: string, token: string | null) =>
     request<PostThread>(token != null ? `/posts/${enc(slug)}/mine` : `/posts/${enc(slug)}`, { token }),
-  post: (token: string, slug: string, section: string, body: string, parentId?: string) =>
+  post: (token: string, slug: string, section: string, body: string, human: string, parentId?: string) =>
     request<{ comment: Comment }>(`/posts/${enc(slug)}/comments`, {
       method: "POST",
       token,
-      body: { section, body, ...(parentId !== undefined ? { parentId } : {}) },
+      body: { section, body, turnstileToken: human, ...(parentId !== undefined ? { parentId } : {}) },
     }),
   edit: (token: string, id: string, body: string) =>
     request<{ comment: Comment }>(`/comments/${enc(id)}`, { method: "PATCH", token, body: { body } }),
   remove: (token: string, id: string) =>
     request<{ ok: true }>(`/comments/${enc(id)}`, { method: "DELETE", token }),
-  report: (token: string, id: string) =>
-    request<{ ok: true }>(`/comments/${enc(id)}/report`, { method: "POST", token, body: {} }),
-  react: (token: string, slug: string, section: string, kind: ReactionKind, on: boolean) =>
+  report: (token: string, id: string, human: string) =>
+    request<{ ok: true }>(`/comments/${enc(id)}/report`, { method: "POST", token, body: { turnstileToken: human } }),
+  // Only adding a reaction needs the bot check; `human` is ignored when removing.
+  react: (token: string, slug: string, section: string, kind: ReactionKind, on: boolean, human?: string) =>
     request<{ reactions: Reactions }>(`/posts/${enc(slug)}/reactions/${kind}`, {
       method: on ? "PUT" : "DELETE",
       token,
-      body: on ? { section } : undefined,
+      body: on ? { section, turnstileToken: human } : undefined,
     }),
   me: (token: string) => request<Me>("/me", { token }),
   setName: (token: string, displayName: string) =>
@@ -119,6 +120,8 @@ export function errorMessage(err: unknown): string {
       return "Display names are 2 to 40 characters and can't include an email address or a link.";
     case "name_not_allowed":
       return "That display name can't be used. Please choose another.";
+    case "verification_failed":
+      return "The verification check didn't finish. Please try again.";
     default:
       return "Something went wrong. Please try again.";
   }

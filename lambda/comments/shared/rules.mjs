@@ -39,7 +39,7 @@ export function normalizeDisplayName(name) {
 }
 
 export function isValidSlug(slug) {
-  return typeof slug === "string" && /^[a-z0-9][a-z0-9-]{0,199}$/.test(slug);
+  return typeof slug === "string" && /^[a-z0-9][a-z0-9_-]{0,199}$/.test(slug);
 }
 
 export function isValidSection(section) {
