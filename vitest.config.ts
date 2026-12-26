@@ -8,9 +8,10 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test-setup.ts"],
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "lambda/**/*.test.mjs"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "lambda/**/*.test.mjs", "scripts/**/*.test.ts"],
     environmentMatchGlobs: [
       ["lambda/**", "node"],
+      ["scripts/**", "node"],
       ["src/**", "jsdom"],
     ],
     coverage: {
