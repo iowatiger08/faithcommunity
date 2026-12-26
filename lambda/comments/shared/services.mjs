@@ -104,7 +104,12 @@ function getTurnstileSecret() {
   if (!turnstileSecret) {
     turnstileSecret = secrets
       .send(new GetSecretValueCommand({ SecretId: process.env.TURNSTILE_SECRET_ID }))
-      .then((res) => JSON.parse(res.SecretString)[process.env.TURNSTILE_SECRET_KEY ?? "cloudflare"])
+      .then((res) => {
+        const key = process.env.TURNSTILE_SECRET_KEY ?? "cloudflare";
+        const value = JSON.parse(res.SecretString)[key];
+        if (typeof value !== "string" || value === "") throw new Error(`secret has no "${key}" key`);
+        return value;
+      })
       .catch((err) => {
         turnstileSecret = undefined;
         throw err;
@@ -113,21 +118,44 @@ function getTurnstileSecret() {
   return turnstileSecret;
 }
 
+/** For tests: forget the cached secret. */
+export function resetTurnstileSecret() {
+  turnstileSecret = undefined;
+}
+
+const VERIFY_TIMEOUT_MS = 3000;
+
 /**
  * Checks a Cloudflare Turnstile token. Returns "pass", "fail", or "error" when
- * the verifier can't be reached. Passes everything when no secret is set.
+ * the verifier can't be reached in time. A secret that can't be read is a
+ * setup problem, so it fails rather than letting everything through.
+ * Passes everything when no secret ID is set.
  */
 export async function verifyHuman(token, ip) {
   if (!process.env.TURNSTILE_SECRET_ID) return "pass";
   if (typeof token !== "string" || token === "") return "fail";
+  let secret;
   try {
-    const form = new URLSearchParams({ secret: await getTurnstileSecret(), response: token });
-    if (ip) form.set("remoteip", ip);
-    const res = await fetch(TURNSTILE_VERIFY_URL, { method: "POST", body: form });
-    if (!res.ok) throw new Error(`siteverify HTTP ${res.status}`);
-    return (await res.json()).success ? "pass" : "fail";
+    secret = await getTurnstileSecret();
   } catch (err) {
-    console.error("bot check failed:", err.message);
+    console.error("bot check misconfigured:", err.message);
+    return "fail";
+  }
+  try {
+    const form = new URLSearchParams({ secret, response: token });
+    if (ip) form.set("remoteip", ip);
+    const res = await fetch(TURNSTILE_VERIFY_URL, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`siteverify HTTP ${res.status}`);
+    const body = await res.json();
+    if (body.success) return "pass";
+    console.error("bot check rejected token:", (body["error-codes"] ?? []).join(", "));
+    return "fail";
+  } catch (err) {
+    console.error("bot check unreachable:", err.message);
     return "error";
   }
 }

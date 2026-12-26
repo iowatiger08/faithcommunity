@@ -10,6 +10,7 @@ interface RenderOptions {
   callback: (token: string) => void;
   "expired-callback"?: () => void;
   "error-callback"?: () => void;
+  "timeout-callback"?: () => void;
   execution?: "render" | "execute";
   appearance?: "always" | "execute" | "interaction-only";
 }
@@ -27,9 +28,17 @@ declare global {
   }
 }
 
+/** How long to wait for the Turnstile script before giving up. */
+export const LOAD_TIMEOUT_MS = 15_000;
+/** How long one check may take, including a checkbox the visitor has to click. */
+export const CHECK_TIMEOUT_MS = 60_000;
+
+let loading: Promise<Turnstile> | null = null;
+
 function loadTurnstile(): Promise<Turnstile> {
   if (window.turnstile) return Promise.resolve(window.turnstile);
-  return new Promise((resolve, reject) => {
+  if (loading) return loading;
+  loading = new Promise<Turnstile>((resolve, reject) => {
     let script = document.querySelector<HTMLScriptElement>(`script[src="${TURNSTILE_SCRIPT}"]`);
     if (!script) {
       script = document.createElement("script");
@@ -37,11 +46,27 @@ function loadTurnstile(): Promise<Turnstile> {
       script.async = true;
       document.head.appendChild(script);
     }
-    script.addEventListener("load", () =>
-      window.turnstile ? resolve(window.turnstile) : reject(new Error("turnstile_missing")),
-    );
-    script.addEventListener("error", () => reject(new Error("turnstile_load_failed")));
+    const tag = script;
+    // An existing tag may have failed before we got here, and its load/error
+    // events won't fire again, so the timer is what ends the wait.
+    const timer = setTimeout(() => fail(), LOAD_TIMEOUT_MS);
+    function fail() {
+      clearTimeout(timer);
+      // Drop the tag so the next try loads the script again.
+      tag.remove();
+      loading = null;
+      reject(new Error("turnstile_load_failed"));
+    }
+    tag.addEventListener("load", () => {
+      clearTimeout(timer);
+      if (!window.turnstile) return fail();
+      // From here on window.turnstile answers directly.
+      loading = null;
+      resolve(window.turnstile);
+    });
+    tag.addEventListener("error", fail);
   });
+  return loading;
 }
 
 interface Pending {
@@ -56,6 +81,9 @@ interface Pending {
 export function useTurnstile() {
   const ref = useRef<HTMLDivElement | null>(null);
   const widgetId = useRef<string | null>(null);
+  // The element the widget was rendered into. If the container unmounts and a
+  // new one mounts, the old widget is gone and a new one has to be rendered.
+  const widgetEl = useRef<HTMLElement | null>(null);
   const pending = useRef<Pending | null>(null);
   // One check at a time, since every call shares the one widget.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -67,6 +95,7 @@ export function useTurnstile() {
     () => () => {
       if (widgetId.current !== null) window.turnstile?.remove(widgetId.current);
       widgetId.current = null;
+      widgetEl.current = null;
     },
     [],
   );
@@ -78,15 +107,37 @@ export function useTurnstile() {
       .then(async () => {
         const turnstile = await loadTurnstile();
         return new Promise<string>((resolve, reject) => {
-          pending.current = { resolve, reject };
+          const timer = setTimeout(() => settle.reject(new Error("turnstile_timeout")), CHECK_TIMEOUT_MS);
+          const settle: Pending = {
+            resolve: (token) => {
+              clearTimeout(timer);
+              pending.current = null;
+              resolve(token);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              pending.current = null;
+              reject(err);
+            },
+          };
+          pending.current = settle;
+
+          if (widgetId.current !== null && widgetEl.current !== ref.current) {
+            turnstile.remove(widgetId.current);
+            widgetId.current = null;
+            widgetEl.current = null;
+          }
           if (widgetId.current === null) {
-            if (!ref.current) return reject(new Error("turnstile_no_container"));
+            if (!ref.current) return settle.reject(new Error("turnstile_no_container"));
+            widgetEl.current = ref.current;
             widgetId.current = turnstile.render(ref.current, {
               sitekey: siteKey,
               execution: "execute",
               appearance: "interaction-only",
               callback: (token) => pending.current?.resolve(token),
               "error-callback": () => pending.current?.reject(new Error("turnstile_error")),
+              "timeout-callback": () => pending.current?.reject(new Error("turnstile_timeout")),
+              "expired-callback": () => pending.current?.reject(new Error("turnstile_expired")),
             });
           } else {
             turnstile.reset(widgetId.current);
